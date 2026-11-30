@@ -1,33 +1,26 @@
 import asyncio
 import aiosqlite
 import os
-from flask import Flask
-from threading import Thread
+from flask import Flask, request
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import Update
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", 8567564191))
+RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL") # Render сам подставит ссылку
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
 DB_NAME = "support.db"
 
-# --- ВЕБ-СЕРВЕР ДЛЯ RENDER (чтобы не брал деньги) ---
 app = Flask(__name__)
 
-@app.route('/')
-def index():
-    return "Bot is alive!"
-
-def run_web_server():
-    app.run(host='0.0.0.0', port=int(os.getenv("PORT", 8080)))
-
-# --- КОНЕЦ ВЕБ-СЕРВЕРА ---
+# --- Логика бота (твоя база и хэндлеры) ---
 
 class SupportStates(StatesGroup):
     waiting_for_message = State()
@@ -226,14 +219,33 @@ async def user_send_message(message: types.Message, state: FSMContext):
     await message.answer("✅ Ваше сообщение отправлено в поддержку.")
     await state.clear()
 
-async def main():
-    await init_db()
-    await dp.start_polling(bot)
+# --- НОВЫЙ ЗАПУСК НА FLASK (WEBHOOK) ---
+
+@app.route('/')
+def index():
+    return "Bot is alive!"
+
+@app.route(f'/{BOT_TOKEN}', methods=['POST'])
+def webhook():
+    if request.headers.get('content-type') == 'application/json':
+        json_string = request.get_data().decode('utf-8')
+        update = Update.model_validate_json(json_string)
+        
+        # Запускаем обработку в асинхронном цикле
+        asyncio.run(dp.feed_update(bot, update))
+        
+        return '', 200
+    else:
+        return '', 403
 
 if __name__ == "__main__":
-    # Запускаем веб-сервер в отдельном потоке
-    t = Thread(target=run_web_server)
-    t.start()
+    # Инициализируем БД при старте (на всякий случай)
+    asyncio.run(init_db())
     
-    # Запускаем бота
-    asyncio.run(main())
+    # Устанавливаем вебхук
+    webhook_url = f"{RENDER_EXTERNAL_URL}/{BOT_TOKEN}"
+    bot.set_webhook(url=webhook_url)
+    
+    # Запускаем Flask
+    port = int(os.getenv("PORT", 8080))
+    app.run(host='0.0.0.0', port=port)
